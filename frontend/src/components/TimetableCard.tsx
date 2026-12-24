@@ -1,9 +1,10 @@
 import { Link } from "@tanstack/react-router";
-import type { timetableType } from "lib";
-import { Edit2, Eye, EyeOff, Trash } from "lucide-react";
-import { useState } from "react";
+import { type timetableType, unknownDegree } from "lib";
+import { Edit2, Ellipsis, Trash } from "lucide-react";
+import { type CSSProperties, useRef, useState } from "react";
 import type { z } from "zod";
 import DeleteTimetableDialog from "@/components/DeleteTimetableDialog";
+import TimetableStatusChip from "@/components/TimetableStatusChip";
 import {
   Dialog,
   DialogClose,
@@ -11,181 +12,263 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { TooltipProvider } from "@/components/ui/tooltip";
 import useEditTimetable from "@/data-access/hooks/useEditTimetable";
+import { preloadOnIntent } from "@/lib/preloadOnIntent";
+import { TIMETABLE_GRID_VT, TIMETABLE_TITLE_VT } from "@/lib/sharedTransition";
+import { cn } from "@/lib/utils";
 import { router } from "../router";
-import { Badge } from "./ui/badge";
+import { TimetablePreview } from "./TimetablePreview";
 import { Button } from "./ui/button";
-import {
-  Card,
-  CardContent,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "./ui/card";
 import { Switch } from "./ui/switch";
 
+type Timetable = z.infer<typeof timetableType>;
+
 type Props = {
-  timetable: z.infer<typeof timetableType>;
-  showFooter: boolean;
+  timetable: Timetable;
+  shared: boolean;
+  onOpen: (id: string) => void;
+  onDeleted: (id: string) => void;
+  className?: string;
+  style?: CSSProperties;
 };
 
-function TimetableCard({ timetable, showFooter }: Props) {
+export function formatCardMeta(t: Timetable, now: Date = new Date()): string {
+  const parts: string[] = [];
+  if (t.year !== 0) parts.push(`${t.year}-${t.semester}`);
+  if (!t.degrees.includes(unknownDegree)) parts.push(t.degrees.join(""));
+  const updated = new Date(t.lastUpdated);
+  parts.push(
+    new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      ...(updated.getFullYear() !== now.getFullYear()
+        ? { year: "numeric" as const }
+        : {}),
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(updated),
+  );
+  return parts.join(" · ");
+}
+
+function TimetableCard({
+  timetable,
+  shared,
+  onOpen,
+  onDeleted,
+  className,
+  style,
+}: Props) {
   const [timetableName, setTimetableName] = useState<null | string>(null);
   const [timetableVisibility, setTimetableVisibility] = useState<
     null | boolean
   >(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
 
-  const { mutate: editTimetable } = useEditTimetable();
+  // The dialogs open from a menu item, so Radix has no trigger to hand focus
+  // back to once they close. Return it to the ⋯ button after its own cleanup.
+  const restoreFocus = () => setTimeout(() => menuButton.current?.focus(), 50);
+
+  const {
+    mutate: editTimetable,
+    mutateAsync: editTimetableAsync,
+    isPending,
+  } = useEditTimetable();
 
   return (
-    <TooltipProvider>
-      <Card className="min-h-60 flex flex-col min-w-80 max-w-80 max-h-96 shadow-lg">
-        <CardHeader className="pb-2">
-          <CardTitle className="relative text-xl md:text-2xl text-wrap justify-between items-center">
-            <Link
-              to={timetable.draft ? "/edit/$timetableId" : "/view/$timetableId"}
-              params={{
-                timetableId: timetable.id,
+    <article
+      className={cn(
+        "relative grid h-full grid-cols-[92px_1fr_auto] items-center gap-3.5 rounded-xl border border-line bg-surface p-3.5",
+        "transition-[transform,border-color,box-shadow] duration-(--d-2) ease-(--e-out) [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:hover:border-ink/25 [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-float",
+        "has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-brand has-[a:focus-visible]:outline-offset-2",
+        className,
+      )}
+      style={style}
+    >
+      <TimetablePreview
+        timings={timetable.timings}
+        style={shared ? { viewTransitionName: TIMETABLE_GRID_VT } : undefined}
+      />
+      <div className="min-w-0">
+        <Link
+          to={timetable.draft ? "/edit/$timetableId" : "/view/$timetableId"}
+          params={{ timetableId: timetable.id }}
+          onClick={() => onOpen(timetable.id)}
+          data-card-link
+          style={
+            shared ? { viewTransitionName: TIMETABLE_TITLE_VT } : undefined
+          }
+          className="text-[16px] leading-snug font-medium tracking-[-0.015em] text-ink line-clamp-2 break-words outline-none after:absolute after:inset-0 after:content-['']"
+        >
+          {timetable.name}
+        </Link>
+        <div className="mt-1 truncate font-mono text-[11.5px] tracking-[-0.02em] text-ink-muted">
+          {formatCardMeta(timetable)}
+        </div>
+        <div className="mt-2">
+          <TimetableStatusChip timetable={timetable} />
+        </div>
+      </div>
+
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="quiet"
+            size="icon"
+            ref={menuButton}
+            aria-label={`More actions for ${timetable.name}`}
+            className="relative z-10"
+          >
+            <Ellipsis />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {!timetable.archived && !timetable.draft && (
+            <DropdownMenuItem
+              disabled={isPending}
+              onSelect={() =>
+                editTimetable({
+                  id: timetable.id,
+                  body: {
+                    name: timetable.name,
+                    isPrivate: !timetable.private,
+                    isDraft: timetable.draft,
+                  },
+                })
+              }
+            >
+              Make {timetable.private ? "Public" : "Private"}
+            </DropdownMenuItem>
+          )}
+          {timetable.archived ? (
+            <DropdownMenuItem
+              disabled={isPending}
+              onSelect={() => setArchivedOpen(true)}
+            >
+              <Edit2 />
+              Edit Timetable
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem
+              disabled={isPending}
+              {...preloadOnIntent({
+                to: "/edit/$timetableId",
+                params: { timetableId: timetable.id },
+              })}
+              onSelect={() => {
+                onOpen(timetable.id);
+                editTimetableAsync({
+                  id: timetable.id,
+                  body: {
+                    name: timetable.name,
+                    isPrivate: true,
+                    isDraft: true,
+                  },
+                })
+                  .then(() => {
+                    router.navigate({
+                      to: "/edit/$timetableId",
+                      params: { timetableId: timetable.id },
+                    });
+                  })
+                  .catch(() => {
+                    // useEditTimetable already toasts the error.
+                  });
               }}
             >
-              {timetable.name}
-            </Link>
-            <span className="absolute right-2 top-2">
-              {timetable.archived && (timetable.private ? <EyeOff /> : <Eye />)}
-            </span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <Badge variant="default" className="w-fit">
-            <p className="flex items-center gap-1">
-              <span>
-                {timetable.acadYear}-
-                {(timetable.acadYear + 1).toString().slice(2)}
-              </span>
-              <span>|</span>
-              <span>{timetable.degrees.join("")}</span>
-              <span>|</span>
-              <span className="flex-none">{`${timetable.year}-${timetable.semester}`}</span>
-            </p>
-          </Badge>
-        </CardContent>
-        {showFooter && (
-          <CardFooter className="flex justify-end gap-2 mt-auto">
-            {!timetable.draft && (
-              <Button
-                variant="outline"
-                onClick={() =>
-                  editTimetable({
-                    id: timetable.id,
-                    body: {
-                      name: timetable.name,
-                      isPrivate: !timetable.private,
-                      isDraft: timetable.draft,
-                    },
-                  })
-                }
-              >
-                Make {timetable.private ? "Public" : "Private"}
-              </Button>
-            )}
+              <Edit2 />
+              Edit Timetable
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem tone="danger" onSelect={() => setDeleteOpen(true)}>
+            <Trash />
+            Delete Timetable
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
 
-            {timetable.archived ? (
-              <Dialog>
-                <DialogTrigger asChild>
-                  <Button variant="ghost" className="rounded-full p-3">
-                    <Edit2 />
-                  </Button>
-                </DialogTrigger>
-                <DialogContent className="sm:max-w-[425px]">
-                  <DialogHeader>
-                    <DialogTitle>Edit Archived Timetable</DialogTitle>
-                  </DialogHeader>
-                  <div className="grid gap-4 py-4">
-                    <div className="grid grid-cols-4 items-center gap-4">
-                      <Label htmlFor="name" className="text-right">
-                        Name
-                      </Label>
-                      <Input
-                        id="name"
-                        value={timetableName ?? timetable.name}
-                        onChange={(e) => setTimetableName(e.target.value)}
-                        className="col-span-3"
-                      />
-                    </div>
-                    <div className="mx-auto">
-                      <div className="flex items-center space-x-2">
-                        <Switch
-                          id="visibility"
-                          checked={timetableVisibility ?? timetable.private}
-                          onCheckedChange={setTimetableVisibility}
-                        />
-                        <Label htmlFor="visibility">Private</Label>
-                      </div>
-                    </div>
-                  </div>
-                  <DialogFooter>
-                    <DialogClose asChild>
-                      <Button
-                        type="submit"
-                        onClick={() => {
-                          editTimetable({
-                            id: timetable.id,
-                            body: {
-                              name: timetableName ?? timetable.name,
-                              isPrivate:
-                                timetableVisibility ?? timetable.private,
-                              isDraft: false,
-                            },
-                          });
-                        }}
-                      >
-                        Save changes
-                      </Button>
-                    </DialogClose>
-                  </DialogFooter>
-                </DialogContent>
-              </Dialog>
-            ) : (
-              <Button
-                variant="ghost"
-                className="rounded-full p-3"
-                onClick={() => {
-                  editTimetable(
-                    {
+      <DeleteTimetableDialog
+        timetableId={timetable.id}
+        open={deleteOpen}
+        onOpenChange={(open) => {
+          setDeleteOpen(open);
+          if (!open) restoreFocus();
+        }}
+        onDeleted={() => onDeleted(timetable.id)}
+      />
+
+      {timetable.archived && (
+        <Dialog
+          open={archivedOpen}
+          onOpenChange={(open) => {
+            setArchivedOpen(open);
+            if (!open) restoreFocus();
+          }}
+        >
+          <DialogContent className="sm:max-w-100">
+            <DialogHeader>
+              <DialogTitle>Edit Archived Timetable</DialogTitle>
+            </DialogHeader>
+            <div className="grid gap-4 py-4">
+              <div className="grid grid-cols-4 items-center gap-4">
+                <Label htmlFor={`name-${timetable.id}`} className="text-right">
+                  Name
+                </Label>
+                <Input
+                  id={`name-${timetable.id}`}
+                  value={timetableName ?? timetable.name}
+                  onChange={(e) => setTimetableName(e.target.value)}
+                  className="col-span-3"
+                />
+              </div>
+              <div className="mx-auto">
+                <div className="flex items-center space-x-2">
+                  <Switch
+                    id={`visibility-${timetable.id}`}
+                    checked={timetableVisibility ?? timetable.private}
+                    onCheckedChange={setTimetableVisibility}
+                  />
+                  <Label htmlFor={`visibility-${timetable.id}`}>Private</Label>
+                </div>
+              </div>
+            </div>
+            <DialogFooter>
+              <DialogClose asChild>
+                <Button
+                  type="submit"
+                  disabled={isPending}
+                  onClick={() => {
+                    editTimetable({
                       id: timetable.id,
                       body: {
-                        name: timetable.name,
-                        isPrivate: true,
-                        isDraft: true,
+                        name: timetableName ?? timetable.name,
+                        isPrivate: timetableVisibility ?? timetable.private,
+                        isDraft: false,
                       },
-                    },
-                    {
-                      onSuccess: () => {
-                        router.navigate({
-                          to: "/edit/$timetableId",
-                          params: { timetableId: timetable.id },
-                        });
-                      },
-                    },
-                  );
-                }}
-              >
-                <Edit2 />
-              </Button>
-            )}
-
-            <DeleteTimetableDialog timetableId={timetable.id}>
-              <Trash />
-            </DeleteTimetableDialog>
-          </CardFooter>
-        )}
-      </Card>
-    </TooltipProvider>
+                    });
+                  }}
+                >
+                  Save changes
+                </Button>
+              </DialogClose>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </article>
   );
 }
 

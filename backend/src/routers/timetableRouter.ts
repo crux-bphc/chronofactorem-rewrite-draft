@@ -21,6 +21,10 @@ import {
   getTimetableByIdValidator,
 } from "../controllers/timetable/getTimetableById.js";
 import {
+  removeCourse,
+  removeCourseValidator,
+} from "../controllers/timetable/removeCourse.js";
+import {
   removeSection,
   removeSectionValidator,
 } from "../controllers/timetable/removeSection.js";
@@ -28,12 +32,17 @@ import {
   swapSections,
   swapSectionsValidator,
 } from "../controllers/timetable/swapSections.js";
-import { authenticate } from "../middleware/auth.js";
+import { attachSession, authenticate } from "../middleware/auth.js";
 
 const timetableRouter = express.Router();
 
 timetableRouter.post("/create", authenticate, createTimetable);
-timetableRouter.get("/:id", getTimetableByIdValidator, getTimetableById);
+timetableRouter.get(
+  "/:id",
+  attachSession,
+  getTimetableByIdValidator,
+  getTimetableById,
+);
 timetableRouter.post(
   "/:id/delete",
   authenticate,
@@ -46,6 +55,12 @@ timetableRouter.post(
   authenticate,
   removeSectionValidator,
   removeSection,
+);
+timetableRouter.post(
+  "/:id/removeCourse",
+  authenticate,
+  removeCourseValidator,
+  removeCourse,
 );
 timetableRouter.post(
   "/:id/swap",

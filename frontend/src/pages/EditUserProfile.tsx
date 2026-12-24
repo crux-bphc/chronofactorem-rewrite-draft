@@ -1,39 +1,23 @@
-import { Route } from "@tanstack/react-router";
-import { getBatchFromEmail } from "lib";
-import { useState } from "react";
+import { createLazyRoute } from "@tanstack/react-router";
+import { getBatchFromEmail, unknownDegree } from "lib";
+import { useRef, useState } from "react";
+import { BottomBar } from "@/components/BottomBar";
+import { ButtonLabel } from "@/components/ButtonLabel";
 import DegreeDropDown from "@/components/DegreeDropDown";
 import ReportIssue from "@/components/ReportIssue";
 import { Button } from "@/components/ui/button";
-import { handleLoginRedirect } from "@/data-access/errors/handlers";
-import toastHandler from "@/data-access/errors/toastHandler";
 import useEditUser from "@/data-access/hooks/useEditUser";
-import useUser, { userQueryOptions } from "@/data-access/hooks/useUser";
-import authenticatedRoute from "../AuthenticatedRoute";
+import useUser from "@/data-access/hooks/useUser";
+import { cn, narrowPageClass } from "@/lib/utils";
 import { useToast } from "../components/ui/use-toast";
 import { router } from "../router";
 
-const editUserProfileRoute = new Route({
-  getParentRoute: () => authenticatedRoute,
-  path: "editProfile",
-  loader: async ({ context: { queryClient } }) => {
-    try {
-      return await queryClient.ensureQueryData(userQueryOptions);
-    } catch (error: unknown) {
-      handleLoginRedirect(error);
-      throw error;
-    }
-  },
-  component: EditUserProfile,
-  errorComponent: ({ error }) => {
-    const { toast } = useToast();
-    toastHandler(error, toast);
-  },
-});
-
 function EditUserProfile() {
   const { data: user, isLoading, isError, error } = useUser();
-  const { mutate: editUser } = useEditUser();
+  const { mutate: editUser, isPending } = useEditUser();
   const { toast } = useToast();
+  // isPending lags a render behind a fast double tap, so guard synchronously.
+  const submitting = useRef(false);
 
   const [firstDegree, setFirstDegree] = useState<string | null>(
     user?.degrees?.[0] ?? null,
@@ -62,7 +46,6 @@ function EditUserProfile() {
     if (firstDegree.includes("B") && secondDegree === null) {
       toast({
         title: "Select your second degree!",
-        variant: "destructive",
       });
       return;
     }
@@ -75,58 +58,69 @@ function EditUserProfile() {
         : [firstDegree]
       : [firstDegree];
 
+    if (submitting.current) return;
+    submitting.current = true;
     editUser(
       { degrees },
       {
+        onError: () => {
+          submitting.current = false;
+        },
         onSuccess: () => router.navigate({ to: "/" }),
       },
     );
   };
 
+  const canEdit = !user.degrees.includes(unknownDegree);
+
   return (
-    <>
-      <div className="flex flex-col lg:pt-28 pt-20 lg:mx-60 mx-12">
-        <h1 className="scroll-m-20 text-3xl tracking-tight lg:text-6xl text-foreground lg:mb-12 mb-4 font-bold">
-          Edit User Profile
-        </h1>
-        <div className="rounded-full text-foreground bg-accent lg:text-6xl text-4xl lg:h-28 lg:w-28 h-20 w-20 flex justify-center items-center">
-          <span>{user.name[0]}</span>
+    <main className={cn(narrowPageClass, "pt-4")}>
+      <h1 className="text-3xl font-medium tracking-[-0.03em] lg:text-[38px]">
+        Edit User Profile
+      </h1>
+      <div className="mt-6 flex items-center gap-3.5 rounded-xl border border-line bg-surface p-4">
+        <div className="grid size-14 shrink-0 place-items-center rounded-full border border-line bg-bg text-xl font-medium">
+          {user.name[0]}
         </div>
-        <h3 className="scroll-m-20 text-xl tracking-tight lg:text-2xl text-foreground font-bold lg:mt-4 mt-2">
-          {user.name}
-        </h3>
-        <h5 className="scroll-m-20 text-l tracking-tight lg:text-xl text-foreground">
-          {user.email}
-        </h5>
-        <div className="flex">
-          <h5 className="scroll-m-20 text-l tracking-tight lg:text-xl text-foregroun mt-4 mb-4 font-bold">
-            Batch:
-          </h5>
-          <h5 className="scroll-m-20 text-l tracking-tight lg:text-xl text-foreground mt-4 mb-2 mx-2">
-            {batch}
-          </h5>
+        <div className="min-w-0">
+          <p className="text-lg font-medium">{user.name}</p>
+          <p className="font-mono text-xs text-ink-muted break-words">
+            {user.email}
+          </p>
         </div>
-        <div className="flex sm:flex-row flex-col">
-          <DegreeDropDown
-            firstDegree={firstDegree}
-            secondDegree={secondDegree}
-            setFirstDegree={setFirstDegree}
-            setSecondDegree={setSecondDegree}
-            year={undefined}
-          />
-        </div>
-        <Button
-          className="w-fit mt-12 bg-muted font-bold hover:bg-primary-foreground transition ease-in-out text-foreground"
-          onClick={handleSubmit}
-        >
-          Update Profile
-        </Button>
       </div>
-      <span className="fixed bottom-0 bg-muted w-full text-center py-1 text-md lg:text-lg text-muted-foreground">
-        Powered by CRUx: The Programming and Computing Club of BITS Hyderabad
-      </span>
-    </>
+      {batch !== "0000" && (
+        <div className="mt-4 flex h-12 items-center justify-between rounded-lg border border-line bg-surface px-4">
+          <span className="text-sm text-ink-muted">Batch</span>
+          <span className="font-mono text-sm font-medium">{batch}</span>
+        </div>
+      )}
+      {canEdit && (
+        <>
+          <div className="mt-4">
+            <DegreeDropDown
+              firstDegree={firstDegree}
+              secondDegree={secondDegree}
+              setFirstDegree={setFirstDegree}
+              setSecondDegree={setSecondDegree}
+              year={undefined}
+            />
+          </div>
+          <BottomBar>
+            <Button
+              onClick={handleSubmit}
+              disabled={isPending}
+              aria-busy={isPending}
+            >
+              <ButtonLabel loading={isPending}>Update Profile</ButtonLabel>
+            </Button>
+          </BottomBar>
+        </>
+      )}
+    </main>
   );
 }
 
-export default editUserProfileRoute;
+export const Route = createLazyRoute("/authenticated/editProfile")({
+  component: EditUserProfile,
+});

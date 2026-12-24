@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/components/ui/use-toast";
+import { haptic } from "@/lib/haptics";
 import chronoAPI from "../axios";
 import toastHandler from "../errors/toastHandler";
 
@@ -11,6 +12,8 @@ export const useAddRemoveTimetableSection = (
   const { toast } = useToast();
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: ["sections", timetableId],
+    scope: { id: `sections:${timetableId}` },
     mutationFn: async ({
       sectionId,
       action,
@@ -18,7 +21,7 @@ export const useAddRemoveTimetableSection = (
       sectionId: string;
       action: SectionAction;
     }) => {
-      if (timetableId === undefined) return;
+      if (timetableId === undefined) throw new Error("Timetable is not loaded");
       const result = await chronoAPI.post(
         `/api/timetable/${timetableId}/${action}`,
         { sectionId },
@@ -27,9 +30,16 @@ export const useAddRemoveTimetableSection = (
       return result.data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["timetable", timetableId] });
+      // home lists timetables by last edit
+      queryClient.invalidateQueries({ queryKey: ["user"] });
+      return queryClient.invalidateQueries({
+        queryKey: ["timetable", timetableId],
+      });
     },
-    onError: (error) => toastHandler(error, toast),
+    onError: (error) => {
+      haptic("error");
+      toastHandler(error, toast);
+    },
   });
 };
 
@@ -37,6 +47,8 @@ export const useSwapTimetableSections = (timetableId: string | undefined) => {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: ["sections", timetableId],
+    scope: { id: `sections:${timetableId}` },
     mutationFn: async ({
       sectionId,
       newSectionId,
@@ -44,15 +56,22 @@ export const useSwapTimetableSections = (timetableId: string | undefined) => {
       sectionId: string;
       newSectionId: string;
     }) => {
-      if (timetableId === undefined) return;
+      if (timetableId === undefined) throw new Error("Timetable is not loaded");
       await chronoAPI.post(`/api/timetable/${timetableId}/swap`, {
         sectionId,
         newSectionId,
       });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["timetable", timetableId] });
+      // home lists timetables by last edit
+      queryClient.invalidateQueries({ queryKey: ["user"] });
+      return queryClient.invalidateQueries({
+        queryKey: ["timetable", timetableId],
+      });
     },
-    onError: (error) => toastHandler(error, toast),
+    onError: (error) => {
+      haptic("error");
+      toastHandler(error, toast);
+    },
   });
 };

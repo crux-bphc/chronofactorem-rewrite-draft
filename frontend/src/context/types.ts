@@ -7,6 +7,7 @@ import type {
   userWithTimetablesType,
 } from "lib";
 import type z from "zod";
+import type { TimetableSearch } from "@/lib/timetableSearch";
 import type { TimetableSectionType } from "@/utils/timetable";
 
 type SpecialCDCType =
@@ -21,37 +22,36 @@ type SpecialCDCType =
       warning: string;
     };
 
-type CDCType = z.infer<typeof courseType> | SpecialCDCType;
+export type CDCType = z.infer<typeof courseType> | SpecialCDCType;
 
-type TabType = "CDCs" | "search" | "currentCourses" | "exams";
+type TabType = NonNullable<TimetableSearch["tab"]>;
 
-export type TimetableStateType = {
+export type TimetableUIState = {
   isVertical: boolean;
   isCopyingTimetable: boolean;
+  screenIsLarge: boolean;
+};
+
+export type TimetableStateType = TimetableUIState & {
+  currentCourseID: string | null;
+  currentSectionType: sectionTypeEnum | null;
+  currentTab: TabType;
+  searchTerm: string;
   user: z.infer<typeof userWithTimetablesType> | undefined;
   courses: z.infer<typeof courseType>[] | undefined;
   timetable: z.infer<typeof timetableWithSectionsType> | undefined;
   coursesInTimetable: z.infer<typeof courseType>[];
   cdcs: CDCType[];
-  currentCourseID: string | null;
   course: z.infer<typeof courseWithSectionsType> | undefined;
   uniqueSectionTypes: sectionTypeList;
-  currentSectionType: sectionTypeEnum | null;
-  currentTab: TabType;
-  screenIsLarge: boolean;
   timetableDetailsSections: TimetableSectionType[];
+  courseHues: Map<string, number>;
 };
 
 export enum TimetableActionType {
   ToggleVertical = 0,
   SetIsCopyingTimetable = 1,
-  SetSelectedCourseAndSection = 2,
-  SetSelectedSectionType = 3,
-  SetMenuTab = 4,
   UpdateScreenIsLarge = 5,
-  UpdateCoursesAndTimetable = 6,
-  UpdateUser = 7,
-  UpdateCourse = 8,
 }
 
 export type Action =
@@ -63,32 +63,6 @@ export type Action =
       isCopyingTimetable: boolean;
     }
   | {
-      type: TimetableActionType.SetSelectedCourseAndSection;
-      courseID: string | null;
-      sectionType: sectionTypeEnum | null;
-    }
-  | {
-      type: TimetableActionType.SetSelectedSectionType;
-      sectionType: sectionTypeEnum;
-    }
-  | {
-      type: TimetableActionType.SetMenuTab;
-      tab: TabType;
-    }
-  | {
       type: TimetableActionType.UpdateScreenIsLarge;
       screenIsLarge: boolean;
-    }
-  | {
-      type: TimetableActionType.UpdateCoursesAndTimetable;
-      courses: z.infer<typeof courseType>[];
-      timetable: z.infer<typeof timetableWithSectionsType>;
-    }
-  | {
-      type: TimetableActionType.UpdateUser;
-      user: z.infer<typeof userWithTimetablesType>;
-    }
-  | {
-      type: TimetableActionType.UpdateCourse;
-      course: z.infer<typeof courseWithSectionsType>;
     };

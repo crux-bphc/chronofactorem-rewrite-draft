@@ -1,25 +1,39 @@
-import { Link, useRouter } from "@tanstack/react-router";
-import { Info, LogOut, Pencil, Plus } from "lucide-react";
+import { Link, useRouterState } from "@tanstack/react-router";
+import { AxiosError } from "axios";
+import { Info, Plus } from "lucide-react";
+import { useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import useCreateTimetable from "@/data-access/hooks/useCreateTimetable";
 import useUser from "@/data-access/hooks/useUser";
+import { preloadEditorOnIntent } from "@/lib/preloadOnIntent";
 import { router } from "../router";
 import Announcements from "./Announcements";
-import { ModeToggle } from "./ModeToggle";
+import { AvatarMenu } from "./AvatarMenu";
 import ReportIssue from "./ReportIssue";
+import { ThemeButton } from "./ThemeButton";
+
+type User = NonNullable<ReturnType<typeof useUser>["data"]>;
+
+const desktopQuery = "(min-width: 1024px)";
+
+// Only one bar is mounted: two copies would double the announcement fetch
+// and its "new announcements" toast.
+function useIsDesktop() {
+  return useSyncExternalStore(
+    (notify) => {
+      const media = window.matchMedia(desktopQuery);
+      media.addEventListener("change", notify);
+      return () => media.removeEventListener("change", notify);
+    },
+    () => window.matchMedia(desktopQuery).matches,
+  );
+}
 
 export function NavBar() {
-  const stateRouter = useRouter();
+  const isDesktop = useIsDesktop();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
   const isEditPage =
-    stateRouter.state.resolvedLocation?.pathname.includes("/edit/") ||
-    stateRouter.state.resolvedLocation?.pathname.includes("/finalize/");
+    pathname.includes("/edit/") || pathname.includes("/finalize/");
 
   const {
     data: user,
@@ -27,108 +41,27 @@ export function NavBar() {
     isError: isUserError,
     isFetching: isUserFetching,
   } = useUser();
-  const { mutate: createTimetable } = useCreateTimetable();
 
-  const ChronoLogoText = (
-    <>
-      <div className="hidden md:flex">
-        <h1 className="scroll-m-20 cursor-pointer text-2xl mb-1 font-extrabold tracking-tight lg:text-3xl text-foreground">
-          ChronoFactorem
-        </h1>
-      </div>
-      <div className="flex md:hidden">
-        <h1 className="scroll-m-20 cursor-pointer text-2xl mb-1 font-extrabold tracking-tight lg:text-3xl text-foreground">
-          Chrono
-        </h1>
-      </div>
-    </>
-  );
+  // a 401 here just means the visitor is logged out, not that something broke
+  const isUnauthenticated =
+    isUserError &&
+    userError instanceof AxiosError &&
+    userError.response?.status === 401;
 
-  const renderNavbarBasedOnQueryFetch = (userQueryResultData: typeof user) => (
-    <div className="flex flex-row w-full justify-between shadow-lg py-4 px-4">
-      <div className="flex items-center md:gap-4 gap-2">
-        {userQueryResultData ? (
-          <Link to="/">{ChronoLogoText}</Link>
-        ) : (
-          ChronoLogoText
-        )}
-        {!isEditPage && (
-          <Button
-            className="text-green-200 w-fit text-xl px-2 md:px-4 py-4 bg-green-900 hover:bg-green-800"
-            onClick={
-              userQueryResultData
-                ? () =>
-                    createTimetable(void null, {
-                      onSuccess: (_response) => {
-                        router.navigate({
-                          to: "/edit/$timetableId",
-                          params: { timetableId: _response.data.id },
-                        });
-                      },
-                    })
-                : undefined
-            }
-          >
-            <div className="hidden md:flex">Create a timetable</div>
-            <div className="flex md:hidden">
-              <Plus className="h-6 w-6" />
-            </div>
-          </Button>
-        )}
-        <Link
-          to="/about"
-          className="text-primary text-lg p-2 rounded-full hover:bg-muted transition h-fit duration-200 ease-in-out"
-        >
-          <div className="hidden md:flex">About</div>
-          <div className="flex md:hidden">
-            <Info className="h-6 w-6" />
-          </div>
-        </Link>
-      </div>
+  const { mutate: createTimetable, isPending: isCreating } =
+    useCreateTimetable();
 
-      <div className="flex flex-row items-center md:gap-4 gap-2">
-        <Announcements />
-        <ModeToggle />
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <div className="rounded-full text-foreground bg-accent p-1 px-3 text-xl h-fit">
-              <span>
-                {userQueryResultData ? userQueryResultData.name[0] : "?"}
-              </span>
-            </div>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent className="lg:w-56 w-fit">
-            <DropdownMenuLabel>My Account</DropdownMenuLabel>
-            <DropdownMenuItem asChild>
-              {userQueryResultData && (
-                <Link to="/editProfile">
-                  <Pencil className="mr-2 h-4 w-4" />
-                  <span>Edit Profile</span>
-                </Link>
-              )}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              asChild
-              className="focus:bg-destructive/90 focus:text-destructive-foreground cursor-pointer"
-              onClick={() => {
-                // the backend clears the auth cookies and ends the logto sso session
-                window.location.href = "/api/auth/logout";
-              }}
-            >
-              <div>
-                <LogOut className="mr-2 h-4 w-4" />
-                <span>Log out</span>
-              </div>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-    </div>
-  );
-  if (isUserFetching) {
-    return renderNavbarBasedOnQueryFetch(undefined);
-  }
-  if (isUserError || user === undefined) {
+  const create = () =>
+    createTimetable(void null, {
+      onSuccess: (_response) => {
+        router.navigate({
+          to: "/edit/$timetableId",
+          params: { timetableId: _response.data.id },
+        });
+      },
+    });
+
+  if (!isUserFetching && isUserError && !isUnauthenticated) {
     return (
       <ReportIssue
         error={JSON.stringify(
@@ -137,5 +70,165 @@ export function NavBar() {
       />
     );
   }
-  return renderNavbarBasedOnQueryFetch(user);
+
+  // user is undefined when the visitor is logged out, so the bars render
+  // without the parts that need authentication
+  const props = {
+    user,
+    pathname,
+    isCreating,
+    create,
+    showLogin: !user && isUnauthenticated,
+  };
+  return isDesktop ? (
+    <DesktopNav {...props} showCreate={!!user && !isEditPage} />
+  ) : (
+    <AppBar {...props} showCreate={!!user && !isEditPage} />
+  );
+}
+
+type BarProps = {
+  user: User | undefined;
+  pathname: string;
+  showCreate: boolean;
+  isCreating: boolean;
+  create: () => void;
+  showLogin: boolean;
+};
+
+const aboutIcon = (
+  <Button variant="quiet" size="icon" aria-label="About" asChild>
+    <Link to="/about">
+      <Info />
+    </Link>
+  </Button>
+);
+
+const loginLink = (
+  <Button variant="quiet" size="sm" asChild>
+    <Link to="/login">Login</Link>
+  </Button>
+);
+
+function AppBar({ user, showCreate, isCreating, create, showLogin }: BarProps) {
+  return (
+    <header
+      data-shot="navbar"
+      className="app-navbar flex h-[52px] w-full shrink-0 items-center justify-between border-b border-line bg-bg px-4"
+    >
+      {/* About sits next to the wordmark, as on master */}
+      <div className="flex items-center gap-1">
+        {user ? (
+          <Link
+            to="/"
+            className="relative flex h-11 items-center text-[19px] font-medium tracking-[-0.02em] text-ink"
+          >
+            Chrono
+          </Link>
+        ) : (
+          <span className="text-[19px] font-medium tracking-[-0.02em] text-ink">
+            Chrono
+          </span>
+        )}
+        {aboutIcon}
+      </div>
+      <div className="flex items-center gap-1">
+        {user ? (
+          <>
+            {showCreate && (
+              <Button
+                size="icon"
+                aria-label="Create a timetable"
+                disabled={isCreating}
+                onClick={create}
+                {...preloadEditorOnIntent()}
+              >
+                <Plus className="size-5" />
+              </Button>
+            )}
+            <Announcements />
+            <AvatarMenu user={user} />
+          </>
+        ) : (
+          <>
+            <ThemeButton />
+            {showLogin && loginLink}
+          </>
+        )}
+      </div>
+    </header>
+  );
+}
+
+function DesktopNav({
+  user,
+  pathname,
+  showCreate,
+  isCreating,
+  create,
+  showLogin,
+}: BarProps) {
+  return (
+    <header
+      data-shot="navbar"
+      className="app-navbar flex h-[60px] w-full shrink-0 items-center gap-8 border-b border-line bg-bg px-7"
+    >
+      {user ? (
+        <Link
+          to="/"
+          className="text-[20px] font-medium tracking-[-0.025em] text-ink"
+        >
+          ChronoFactorem
+        </Link>
+      ) : (
+        <span className="text-[20px] font-medium tracking-[-0.025em] text-ink">
+          ChronoFactorem
+        </span>
+      )}
+      <nav className="flex h-full items-center gap-6" aria-label="Main">
+        {user && (
+          <Link
+            to="/"
+            aria-current={pathname === "/" ? "page" : undefined}
+            className="nav-link"
+          >
+            Timetables
+          </Link>
+        )}
+        <Link
+          to="/about"
+          aria-current={pathname.startsWith("/about") ? "page" : undefined}
+          className="nav-link"
+        >
+          About
+        </Link>
+      </nav>
+      <div className="flex-1" />
+      <div className="flex items-center gap-2">
+        {user ? (
+          <>
+            {showCreate && (
+              <Button
+                size="sm"
+                disabled={isCreating}
+                onClick={create}
+                {...preloadEditorOnIntent()}
+                className="mr-1"
+              >
+                <Plus />
+                Create a timetable
+              </Button>
+            )}
+            <Announcements />
+            <AvatarMenu user={user} />
+          </>
+        ) : (
+          <>
+            <ThemeButton />
+            {showLogin && loginLink}
+          </>
+        )}
+      </div>
+    </header>
+  );
 }
