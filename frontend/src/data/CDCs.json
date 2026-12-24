@@ -331,7 +331,18 @@
       "ME F112",
       "BITS F101",
       "BITS F102"
-    ]
+    ],
+    "2-1": [
+      "BITS F240",
+      "CHE F211",
+      "ENVS F211",
+      "ENVS F212",
+      "MATH F211",
+      "ECON/MGTS F211/F211"
+    ],
+    "2-2": ["ENVS F221", "ENVS F222", "ENVS F223", "ENVS F224", "BITS F225"],
+    "3-1": ["ENVS F311", "ENVS F312", "ENVS F313", "ENVS F314"],
+    "3-2": ["ENVS F321", "ENVS F342", "ENVS F323", "ENVS F324"]
   },
   "B1": {
     "1-1": [
