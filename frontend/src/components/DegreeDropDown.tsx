@@ -62,6 +62,9 @@ const DegreeDropDown = ({
               <SelectItem value="AD">
                 AD: B.E. Mathematics & Computing
               </SelectItem>
+              <SelectItem value="AJ">
+                AJ: B.E. Environmental and Sustainability
+              </SelectItem>
             </SelectGroup>
             <SelectGroup>
               <SelectLabel>Dual Degrees</SelectLabel>
