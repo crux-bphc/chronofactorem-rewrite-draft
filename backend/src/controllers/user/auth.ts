@@ -1,9 +1,12 @@
 import type { Request, Response } from "express";
+import jwt from "jsonwebtoken";
 import {
   type degreeList,
+  emailType,
   getBatchFromEmail,
   isAValidDegreeCombination,
   namedDegreeZodList,
+  unknownDegree,
 } from "lib";
 import * as client from "openid-client";
 import { getConfig } from "../../config/authClient.js";
@@ -25,6 +28,7 @@ import {
   setAuthCookies,
   setPkceCookies,
   signJWT,
+  toTitleCase,
   verifyJWT,
 } from "../../utils/authUtils.js";
 
@@ -145,52 +149,7 @@ export async function authCallback(req: Request, res: Response) {
           error: "incomplete information returned by OAuth provider",
         });
       }
-      const fingerprint = Math.random().toString(36).substring(2);
-
-      const userData: UnfinishedUserSession = {
-        name: name,
-        email: email,
-        maxAge: maxAge,
-        fingerprintHash: hashFingerprint(fingerprint),
-      };
-
-      const existingUser = await userRepository
-        .createQueryBuilder()
-        .select()
-        .where("email = :email", {
-          email: userData.email,
-        })
-        .getOne();
-
-      if (existingUser) {
-        const finishedUserData: FinishedUserSession = {
-          name: existingUser.name,
-          email: existingUser.email,
-          id: existingUser.id,
-          fingerprintHash: hashFingerprint(fingerprint),
-        };
-
-        // reset session and set ID as well
-        const token = signJWT(finishedUserData, maxAge);
-        clearAuthCookies(res);
-        setAuthCookies(res, token, fingerprint, maxAge);
-        res.redirect(env.FRONTEND_URL);
-      } else {
-        // reset session and set ID as well
-        const token = signJWT(userData, maxAge);
-        clearAuthCookies(res);
-        setAuthCookies(res, token, fingerprint, maxAge);
-
-        const batch = getBatchFromEmail(userData.email);
-        // batch is set to 0000 if it's a non-student email, like hpc@hyderabad.bits-hyderabad.ac.in
-        // or undefined
-
-        res.redirect(
-          `${env.FRONTEND_URL}/getDegrees?year=${
-            timetableJSON.metadata.acadYear - Number.parseInt(batch, 10) + 1
-          }`,
-        );
-      }
+      return startSession(res, name, email, maxAge);
     }
   } catch (_err: any) {
     // If user exists on database, redirect them to frontpage, if not
@@ -201,20 +160,136 @@ export async function authCallback(req: Request, res: Response) {
   }
 }
 
+async function startSession(
+  res: Response,
+  name: string,
+  email: string,
+  maxAge: number,
+) {
+  const fingerprint = Math.random().toString(36).substring(2);
+
+  const userData: UnfinishedUserSession = {
+    name: name,
+    email: email,
+    maxAge: maxAge,
+    fingerprintHash: hashFingerprint(fingerprint),
+  };
+
+  const existingUser = await userRepository
+    .createQueryBuilder()
+    .select()
+    .where("email = :email", {
+      email: userData.email,
+    })
+    .getOne();
+
+  if (existingUser) {
+    const finishedUserData: FinishedUserSession = {
+      name: existingUser.name,
+      email: existingUser.email,
+      id: existingUser.id,
+      fingerprintHash: hashFingerprint(fingerprint),
+    };
+
+    // reset session and set ID as well
+    const token = signJWT(finishedUserData, maxAge);
+    clearAuthCookies(res);
+    setAuthCookies(res, token, fingerprint, maxAge);
+    res.redirect(env.FRONTEND_URL);
+  } else {
+    const batch = getBatchFromEmail(userData.email);
+
+    if (batch === "0000") {
+      const name = toTitleCase(userData.name);
+      // hd students and other non-f addresses have no batch or degree
+      // defaults to ask for on getDegrees, so they skip it entirely and
+      // get sentinel values instead
+      const createdUser = await userRepository
+        .createQueryBuilder()
+        .insert()
+        .into(User)
+        .values({
+          batch: 0,
+          name,
+          degrees: [unknownDegree],
+          email: userData.email,
+          timetables: [],
+        })
+        .execute();
+
+      const finishedUserData: FinishedUserSession = {
+        name,
+        email: userData.email,
+        id: createdUser.identifiers[0].id,
+        fingerprintHash: hashFingerprint(fingerprint),
+      };
+
+      const token = signJWT(finishedUserData, maxAge);
+      clearAuthCookies(res);
+      setAuthCookies(res, token, fingerprint, maxAge);
+      return res.redirect(env.FRONTEND_URL);
+    }
+
+    // reset session and set ID as well
+    const token = signJWT(userData, maxAge);
+    clearAuthCookies(res);
+    setAuthCookies(res, token, fingerprint, maxAge);
+
+    const yearOfStudy =
+      timetableJSON.metadata.acadYear - Number.parseInt(batch, 10) + 1;
+
+    res.redirect(`${env.FRONTEND_URL}/getDegrees?year=${yearOfStudy}`);
+  }
+}
+
+export const isLoginAsEnabled = (): boolean =>
+  env.NODE_ENV !== "production" && env.LOGIN_AS;
+
+export const authMethods = async (_req: Request, res: Response) => {
+  if (!isLoginAsEnabled()) {
+    return res.json({ loginAs: false, users: [] });
+  }
+  const rows = await userRepository.find({
+    relations: { timetables: true },
+    select: {
+      id: true,
+      email: true,
+      name: true,
+      batch: true,
+      degrees: true,
+      timetables: { id: true, archived: true },
+    },
+    order: { name: "ASC" },
+  });
+  const users = rows
+    .map((user) => ({
+      email: user.email,
+      name: user.name,
+      batch: user.batch,
+      degrees: user.degrees,
+      timetableCount: user.timetables.filter((t) => !t.archived).length,
+    }))
+    .sort(
+      (a, b) =>
+        b.timetableCount - a.timetableCount || a.name.localeCompare(b.name),
+    );
+  return res.json({ loginAs: true, users });
+};
+
+export async function loginAs(req: Request, res: Response) {
+  const email = emailType.safeParse(req.query.email);
+  if (!email.success) {
+    return res.status(400).json({ message: "pass a valid ?email=" });
+  }
+  const name =
+    typeof req.query.name === "string" && req.query.name.trim()
+      ? req.query.name.trim()
+      : "Dev User";
+  return startSession(res, name, email.data, env.SESSION_MAX_AGE_MS);
+}
+
 export async function getDegrees(req: Request, res: Response) {
   const logger = req.log;
-  // this function is declared outside the try catch block
-  // to make the capitalised name into title case
-
-  function toTitleCase(str: string | undefined) {
-    if (str === undefined) {
-      return "";
-    }
-    return str
-      .split(" ")
-      .map((s) => s[0].toUpperCase() + s.substring(1).toLowerCase())
-      .join(" ");
-  }
 
   try {
     // for user to enter their degrees
@@ -259,6 +334,8 @@ export async function getDegrees(req: Request, res: Response) {
 
     if (
       !namedDegreeZodList("user").min(1).safeParse(req.body.degrees).success ||
+      // the sentinel degree is assigned at signup, never picked here
+      req.body.degrees.includes(unknownDegree) ||
       (req.body.degrees.length === 2 &&
         !isAValidDegreeCombination(req.body.degrees))
     ) {
@@ -337,6 +414,9 @@ export async function getDegrees(req: Request, res: Response) {
 // which ends the sso session and sends the user back to the login page
 export async function logout(_req: Request, res: Response) {
   clearAuthCookies(res);
+  if (isLoginAsEnabled()) {
+    return res.redirect(`${env.FRONTEND_URL}/login`);
+  }
   const endSessionUrl = new URL(`${env.LOGTO_ENDPOINT}/oidc/session/end`);
   endSessionUrl.searchParams.set("client_id", env.LOGTO_APP_ID);
   endSessionUrl.searchParams.set(
@@ -394,15 +474,31 @@ export async function checkAuthStatus(req: Request, res: Response) {
 
       const batch = getBatchFromEmail(sessionData.email);
 
+      // same 0000 sentinel handling as the auth callback redirect
+      const yearOfStudy =
+        batch === "0000"
+          ? 1
+          : timetableJSON.metadata.acadYear - Number.parseInt(batch, 10) + 1;
+
       return res.json({
         message: "user needs to get degrees",
-        redirect: `/getDegrees?year=${
-          timetableJSON.metadata.acadYear - Number.parseInt(batch, 10) + 1
-        }`,
+        redirect: `/getDegrees?year=${yearOfStudy}`,
       });
     }
 
-    if (ZodFinishedUserSession.safeParse(sessionData).success) {
+    const finishedSession = ZodFinishedUserSession.safeParse(sessionData);
+    if (finishedSession.success) {
+      // if user doesn't exist but JWT is valid we should invalidate that token
+      const userExists = await userRepository.exists({
+        where: { id: finishedSession.data.id },
+      });
+      if (!userExists) {
+        clearAuthCookies(res);
+        return res.status(401).json({
+          message: "user not logged in",
+          error: "user session expired",
+        });
+      }
       return res.json({ message: "user is logged in", redirect: "/" });
     }
 
@@ -411,6 +507,14 @@ export async function checkAuthStatus(req: Request, res: Response) {
       error: "user session malformed",
     });
   } catch (error: any) {
+    // expired sessions, or ones signed with a different key
+    if (error instanceof jwt.JsonWebTokenError) {
+      clearAuthCookies(res);
+      return res.status(401).json({
+        message: "user not logged in",
+        error: "invalid user session",
+      });
+    }
     logger.error("Error while checking auth status: ", error);
     return res.status(500).json({
       message: "Internal Server Error",

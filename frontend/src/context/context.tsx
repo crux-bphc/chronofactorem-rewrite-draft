@@ -1,34 +1,39 @@
 import { useQuery } from "@tanstack/react-query";
 import { notFound, useParams } from "@tanstack/react-router";
 import type React from "react";
-import { createContext, useContext, useEffect, useReducer } from "react";
-import CenteredSpinner from "@/components/CenteredSpinner";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+} from "react";
+import { useTheme } from "@/components/ThemeProvider";
 import useCourse from "@/data-access/hooks/useCourse";
 import { courseQueryOptions } from "@/data-access/hooks/useCourses";
 import useTimetable from "@/data-access/hooks/useTimetable";
 import useUser from "@/data-access/hooks/useUser";
+import { courseHues } from "@/lib/courseHues";
+import { useTimetableNav } from "@/lib/useTimetableNav";
+import {
+  filterCoursesInTimetable,
+  formatCDCWarningsAndOptions,
+  getFilledTimetableSections,
+  hasUnknownCourses,
+} from "@/utils/timetable";
 import reducer from "./reducer";
 import {
   type Action,
   TimetableActionType,
   type TimetableStateType,
+  type TimetableUIState,
 } from "./types";
 
-const initialTimetableState: TimetableStateType = {
+const initialTimetableState: TimetableUIState = {
   isVertical: false,
   isCopyingTimetable: false,
-  user: undefined,
-  courses: undefined,
-  timetable: undefined,
-  coursesInTimetable: [],
-  cdcs: [],
-  currentCourseID: null,
-  course: undefined,
-  uniqueSectionTypes: [],
-  currentSectionType: "L",
-  currentTab: "CDCs",
-  screenIsLarge: window.matchMedia("(min-width: 1024px)").matches,
-  timetableDetailsSections: [],
+  screenIsLarge: false,
 };
 
 type TimetableProviderType = {
@@ -36,30 +41,56 @@ type TimetableProviderType = {
   dispatch: React.Dispatch<Action>;
 };
 
-const TimetableState = createContext<TimetableProviderType>({
-  state: initialTimetableState,
-  dispatch: () => null,
-});
+const TimetableState = createContext<TimetableProviderType | undefined>(
+  undefined,
+);
 
-export const useTimetableState = () => useContext(TimetableState);
+export const useTimetableState = () => {
+  const value = useContext(TimetableState);
+  if (!value) throw new Error("Timetable state requires a TimetableProvider");
+  return value;
+};
 
 export const TimetableProvider = ({
   children,
+  fallback,
 }: {
   children: React.ReactNode;
+  /** Shown while data the route loader didn't wait for (the user) loads. */
+  fallback: React.ReactNode;
 }) => {
   const { timetableId } = useParams({
     strict: false,
   });
   if (timetableId === undefined) throw notFound();
-  const [state, dispatch] = useReducer(reducer, initialTimetableState);
+  return (
+    <TimetableDataProvider
+      key={timetableId}
+      timetableId={timetableId}
+      fallback={fallback}
+    >
+      {children}
+    </TimetableDataProvider>
+  );
+};
+
+const TimetableDataProvider = ({
+  children,
+  timetableId,
+  fallback,
+}: {
+  children: React.ReactNode;
+  timetableId: string;
+  fallback: React.ReactNode;
+}) => {
   const { data: user, isLoading: isUserLoading } = useUser();
   const { data: timetable, isLoading: isTimetableLoading } =
     useTimetable(timetableId);
-  // The course list must match the semester of the timetable being viewed
-  // (archived timetables reference archived courses), so the query is gated
-  // on the timetable being loaded.
-  const { data: courses, isLoading: isCoursesLoading } = useQuery({
+  const {
+    data: courses,
+    isLoading: isCoursesLoading,
+    refetch: refetchCourses,
+  } = useQuery({
     ...courseQueryOptions(
       timetable === undefined
         ? undefined
@@ -67,49 +98,83 @@ export const TimetableProvider = ({
     ),
     enabled: timetable !== undefined,
   });
-  const { data: course } = useCourse(state.currentCourseID);
+  const [state, dispatch] = useReducer(
+    reducer,
+    undefined,
+    (): TimetableUIState => ({
+      ...initialTimetableState,
+      screenIsLarge: window.matchMedia("(min-width: 1024px)").matches,
+    }),
+  );
+  const { search } = useTimetableNav();
+  const { data: course } = useCourse(search.course ?? null);
+  const { colorSeed } = useTheme();
+
+  const value = useMemo(() => {
+    const uniqueSectionTypes = course
+      ? [...new Set(course.sections.map((section) => section.type))].sort()
+      : [];
+    return {
+      state: {
+        ...state,
+        user,
+        timetable,
+        courses,
+        course,
+        uniqueSectionTypes,
+        currentCourseID: search.course ?? null,
+        currentSectionType:
+          search.type && uniqueSectionTypes.includes(search.type)
+            ? search.type
+            : (uniqueSectionTypes[0] ?? null),
+        currentTab: search.tab ?? "courses",
+        searchTerm: search.q ?? "",
+        coursesInTimetable:
+          courses && timetable
+            ? filterCoursesInTimetable(courses, timetable)
+            : [],
+        timetableDetailsSections:
+          courses && timetable
+            ? getFilledTimetableSections(courses, timetable)
+            : [],
+        courseHues: courseHues(
+          (timetable?.timings ?? []).map((entry) => entry.split(":", 1)[0]),
+          colorSeed,
+        ),
+        cdcs:
+          courses && timetable
+            ? formatCDCWarningsAndOptions(courses, timetable)
+            : [],
+      },
+      dispatch,
+    };
+  }, [state, search, user, timetable, courses, course, colorSeed]);
+
+  // If there some unknown courses then lets try refetching the courses
+  const refetchedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!courses || !timetable || refetchedFor.current === timetable.id) return;
+    if (!hasUnknownCourses(courses, timetable)) return;
+    refetchedFor.current = timetable.id;
+    refetchCourses();
+  }, [courses, timetable, refetchCourses]);
 
   useEffect(() => {
-    if (!courses || !timetable) return;
-    dispatch({
-      type: TimetableActionType.UpdateCoursesAndTimetable,
-      courses,
-      timetable,
-    });
-  }, [courses, timetable]);
-
-  useEffect(() => {
-    if (!user) return;
-    dispatch({
-      type: TimetableActionType.UpdateUser,
-      user,
-    });
-  }, [user]);
-
-  useEffect(() => {
-    if (!course) return;
-    dispatch({
-      type: TimetableActionType.UpdateCourse,
-      course,
-    });
-  }, [course]);
-
-  useEffect(() => {
-    window.matchMedia("(min-width: 1024px)").addEventListener("change", (e) =>
+    const media = window.matchMedia("(min-width: 1024px)");
+    const update = () =>
       dispatch({
         type: TimetableActionType.UpdateScreenIsLarge,
-        screenIsLarge: e.matches,
-      }),
-    );
+        screenIsLarge: media.matches,
+      });
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
   }, []);
 
   if (isUserLoading || isCoursesLoading || isTimetableLoading) {
-    return <CenteredSpinner />;
+    return fallback;
   }
 
   return (
-    <TimetableState.Provider value={{ state, dispatch }}>
-      {children}
-    </TimetableState.Provider>
+    <TimetableState.Provider value={value}>{children}</TimetableState.Provider>
   );
 };

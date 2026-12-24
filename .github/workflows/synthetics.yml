@@ -1,0 +1,153 @@
+name: Synthetics screenshots
+
+# master's screenshots are the baseline, a pull request gets a comment with
+# what it changes against master's screenshots where it branched off. see
+# synthetics/report.ts
+on:
+  pull_request:
+    types: [ opened, reopened, ready_for_review, labeled, synchronize ]
+    # only what can change a screenshot
+    paths: &paths
+      - frontend/**
+      - backend/**
+      - lib/**
+      - synthetics/**
+      - pnpm-lock.yaml
+      - .github/workflows/synthetics.yml
+  push:
+    branches: [ master ]
+    paths: *paths
+
+# new pushes to a pull request cancel older ones. master's queue instead, every
+# merge has to leave its baseline
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SHARDS: 2
+
+jobs:
+  # the run is cpu bound, so it's split across machines. no playwright
+  # container: chromium is pinned by the playwright version and the app ships
+  # its own fonts, so the bare runner renders the exact same pixels, without
+  # the 2.5gb image pull
+  shoot:
+    # same ready gate as ci.yml, and never on forks
+    if: >-
+      ${{ github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (
+      (github.event.action == 'labeled' && github.event.label.name == 'ready')
+      || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ready')
+        || (!github.event.pull_request.draft && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]'), github.event.pull_request.author_association)))))) }}
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        shard: [ 1, 2 ]
+    steps:
+      # the exact commit, so every shard shoots the same code
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      # the runner ships postgres, starting it beats pulling an image. it boots
+      # in the background while everything else installs
+      - name: Start Postgres
+        run: sudo systemctl start --no-block postgresql.service
+
+      # any node 24 is already in the runner's tool cache, an exact patch
+      # version gets downloaded every time
+      - name: Install Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install pnpm
+        run: npm i -g pnpm@11.18.0 --no-fund --no-audit
+
+      # node_modules itself rather than the pnpm store: restoring it takes as
+      # long, and then there's nothing left to install
+      - name: Cache dependencies and Chromium
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            */node_modules
+            ~/.cache/ms-playwright
+          key: synthetics-modules-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          pnpm install -r --frozen-lockfile
+          pnpm -C synthetics exec playwright install --only-shell chromium
+
+      - name: Create Postgres user
+        run: |
+          until pg_isready -q; do sleep 0.2; done
+          sudo -u postgres psql -c "CREATE ROLE chrono SUPERUSER LOGIN PASSWORD 'chrono'"
+
+      - name: Take screenshots
+        run: pnpm -C synthetics start
+        env:
+          SHARD: ${{ matrix.shard }}/${{ env.SHARDS }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: screenshots-${{ matrix.shard }}
+          path: synthetics/screenshots
+          retention-days: 1
+
+  report:
+    needs: shoot
+    runs-on: ubuntu-24.04
+    permissions:
+      # writes the images under refs/synthetics/images, not to any branch
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # master's history without file contents, to find where a pull
+          # request branched off
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Install Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install pnpm
+        run: npm i -g pnpm@11.18.0 --no-fund --no-audit
+
+      - name: Cache dependencies and Chromium
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            */node_modules
+            ~/.cache/ms-playwright
+          key: synthetics-modules-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: pnpm install -r --frozen-lockfile
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: screenshots-*
+          path: synthetics/screenshots
+          merge-multiple: true
+
+      - name: Report
+        run: pnpm -C synthetics report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASELINE: ${{ github.event_name == 'push' }}

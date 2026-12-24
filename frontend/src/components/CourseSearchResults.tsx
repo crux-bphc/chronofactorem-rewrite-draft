@@ -1,213 +1,80 @@
-import { Bird, ChevronRight, HelpCircle } from "lucide-react";
+import { type courseType, getClashingExamTimes } from "lib";
+import { Bird } from "lucide-react";
 import { useMemo } from "react";
-import { TimetableActionType, useTimetableState } from "@/context";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
+import type z from "zod";
+import { useTimetableState } from "@/context";
+import { formatExam } from "@/lib/formatTime";
+import { panelForward } from "@/lib/panelTransition";
+import { useTimetableNav } from "@/lib/useTimetableNav";
+import { CourseRow } from "./CourseRow";
 
-export const CourseSearchResults = ({
-  debouncedSearchTerm,
-}: {
-  debouncedSearchTerm: string;
-}) => {
+type Course = z.infer<typeof courseType>;
+
+function ExamLines({ course }: { course: Course }) {
+  return (
+    <>
+      <span className="mt-1 text-[13px] text-ink-muted">
+        Midsem · {formatExam(course.midsemStartTime, course.midsemEndTime)}
+      </span>
+      <span className="text-[13px] text-ink-muted">
+        Compre · {formatExam(course.compreStartTime, course.compreEndTime)}
+      </span>
+    </>
+  );
+}
+
+export const CourseSearchResults = ({ query }: { query: string }) => {
   const {
     state: { courses, timetable },
-    dispatch,
   } = useTimetableState();
+  const { openCourse } = useTimetableNav();
 
-  const courseSearchResults = useMemo(() => {
-    if (courses === undefined || timetable === undefined) return [];
-    return (
-      debouncedSearchTerm === ""
-        ? courses
-        : courses.filter((e) =>
-            `${e.code}: ${e.name}`
-              .toLowerCase()
-              .includes(debouncedSearchTerm.toLowerCase()),
-          )
-    ).map((e) => {
-      const withClash = e as unknown as {
-        id: string;
-        code: string;
-        name: string;
-        midsemStartTime: string | null;
-        midsemEndTime: string | null;
-        compreStartTime: string | null;
-        compreEndTime: string | null;
-        clashing: null | string[];
-      };
-      if (e.midsemStartTime === null && e.compreStartTime === null) {
-        withClash.clashing = null;
-        return withClash;
-      }
-      if (e.midsemStartTime === null && e.compreStartTime !== null) {
-        const clashes = timetable.examTimes.filter((x) => {
-          if (x.split("|")[0] === e.code) return false;
-          return x.includes(
-            `${withClash.compreStartTime}|${withClash.compreEndTime}`,
-          );
-        });
-        withClash.clashing = clashes.length === 0 ? null : clashes;
-        return withClash;
-      }
-      if (e.midsemStartTime !== null && e.compreStartTime === null) {
-        const clashes = timetable.examTimes.filter((x) => {
-          if (x.split("|")[0] === e.code) return false;
-          return x.includes(
-            `${withClash.midsemStartTime}|${withClash.midsemEndTime}`,
-          );
-        });
-        withClash.clashing = clashes.length === 0 ? null : clashes;
-        return withClash;
-      }
-      const clashes = timetable.examTimes.filter((x) => {
-        if (x.split("|")[0] === e.code) return false;
-        return (
-          x.includes(
-            `${withClash.midsemStartTime}|${withClash.midsemEndTime}`,
-          ) ||
-          x.includes(`${withClash.compreStartTime}|${withClash.compreEndTime}`)
-        );
-      });
-      withClash.clashing = clashes.length === 0 ? null : clashes;
-      return withClash;
-    });
-  }, [courses, debouncedSearchTerm, timetable]);
+  const results = useMemo(() => {
+    if (!courses || !timetable) return [];
+    const needle = query.trim().toLowerCase();
+    return courses
+      .filter((course) =>
+        `${course.code}: ${course.name}`.toLowerCase().includes(needle),
+      )
+      .map((course) => ({
+        course,
+        clashing: getClashingExamTimes(course, timetable.examTimes),
+      }));
+  }, [courses, query, timetable]);
 
   return (
-    <div className="h-[calc(100%-3rem)] overflow-y-scroll">
-      {courseSearchResults.map((course) => (
-        // TODO - deal with this biome rule
-        // biome-ignore lint/a11y/useKeyWithClickEvents: bro come on really
-        // biome-ignore lint/a11y/noStaticElementInteractions: bro come on really
+    <div className="h-full min-h-0 overflow-y-auto">
+      <span className="sr-only" aria-live="polite">
+        {results.length === 0
+          ? "No results"
+          : `${results.length} ${results.length === 1 ? "result" : "results"}`}
+      </span>
+      {results.length > 0 ? (
         <div
-          onClick={() => {
-            if (!course.clashing) {
-              dispatch({
-                type: TimetableActionType.SetSelectedCourseAndSection,
-                courseID: course.id,
-                sectionType: null,
-              });
-            }
-          }}
-          key={course.id}
-          className={`relative px-4 transition flex-col pt-4 flex duration-200 ease-in-out border-t-2 border-muted-foreground/20 ${
-            course.clashing
-              ? "text-muted-foreground"
-              : "cursor-pointer bg-secondary dark:hover:bg-slate-700 hover:bg-slate-200"
-          }`}
+          key={query}
+          className="mx-4 mt-2 mb-6 animate-[cf-fade-in_var(--d-2)_var(--e-out)] rounded-xl border border-line bg-surface lg:mx-0 [&>*+*]:border-t [&>*+*]:border-line [&>:first-child]:rounded-t-[calc(var(--radius-xl)-1px)] [&>:last-child]:rounded-b-[calc(var(--radius-xl)-1px)]"
         >
-          {course.clashing && (
-            <div className="absolute left-0 top-8 py-1 dark:bg-slate-700/80 bg-slate-300/80 text-secondary-foreground text-center w-full">
-              <span className="font-medium text-md">
-                Clashing with{" "}
-                {course.clashing
-                  .map((x) => {
-                    const [code, exam] = x.split("|");
-                    return `${code}'s ${exam.toLowerCase()}`;
-                  })
-                  .join(", ")}
-              </span>
-            </div>
-          )}
-
-          <div className="w-full flex justify-between items-center">
-            <span className="w-fit text-sm">
-              {course.code}: {course.name}
-            </span>
-            <ChevronRight className="w-6 h-6" />
-          </div>
-
-          <div>
-            <span className="pl-4 py-1 text-sm font-bold">Midsem</span>
-            <span className="pl-4 py-1 text-sm">
-              {`${
-                course.midsemStartTime
-                  ? new Date(course.midsemStartTime).toLocaleDateString(
-                      "en-US",
-                      {
-                        month: "short",
-                        day: "numeric",
-                        hour: "numeric",
-                        minute: "numeric",
-                        hour12: true,
-                      },
-                    )
-                  : "N/A"
-              } — ${
-                course.midsemEndTime
-                  ? new Date(course.midsemEndTime).toLocaleDateString("en-US", {
-                      month: "short",
-                      day: "numeric",
-                      hour: "numeric",
-                      minute: "numeric",
-                      hour12: true,
-                    })
-                  : "N/A"
-              }`}
-              {course.midsemStartTime === null && (
-                <Tooltip delayDuration={100}>
-                  <TooltipTrigger asChild>
-                    <div className="inline bg-transparent w-fit rounded-full dark:hover:bg-slate-800/80 text-secondary-foreground hover:bg-slate-300/80 p-1 transition duration-200 ease-in-out ml-2 text-sm font-bold">
-                      <HelpCircle className="inline h-4 w-4" />
-                    </div>
-                  </TooltipTrigger>
-                  <TooltipContent className="w-96 bg-secondary text-secondary-foreground border-slate-300 dark:border-slate-600 text-md">
-                    Timetable Division hasn't published the midsem dates for
-                    this course. Either there is no midsem exam, or they haven't
-                    decided it yet. We recommend checking with your professor.
-                  </TooltipContent>
-                </Tooltip>
-              )}
-            </span>
-          </div>
-          <div className="pb-4">
-            <span className="pl-4 py-1 text-sm font-bold">Compre</span>
-            <span className="pl-4 py-1 text-sm">
-              {`${
-                course.compreStartTime
-                  ? new Date(course.compreStartTime).toLocaleDateString(
-                      "en-US",
-                      {
-                        month: "short",
-                        day: "numeric",
-                        hour: "numeric",
-                        minute: "numeric",
-                        hour12: true,
-                      },
-                    )
-                  : "N/A"
-              } — ${
-                course.compreEndTime
-                  ? new Date(course.compreEndTime).toLocaleDateString("en-US", {
-                      month: "short",
-                      day: "numeric",
-                      hour: "numeric",
-                      minute: "numeric",
-                      hour12: true,
-                    })
-                  : "N/A"
-              }`}
-              {course.compreStartTime === null && (
-                <Tooltip delayDuration={100}>
-                  <TooltipTrigger asChild>
-                    <div className="inline bg-transparent w-fit rounded-full dark:hover:bg-slate-800/80 text-secondary-foreground hover:bg-slate-300/80 p-1 transition duration-200 ease-in-out ml-2 text-sm font-bold">
-                      <HelpCircle className="inline h-4 w-4" />
-                    </div>
-                  </TooltipTrigger>
-                  <TooltipContent className="w-96 bg-secondary text-secondary-foreground border-slate-300 dark:border-slate-600 text-md">
-                    Timetable Division hasn't published the compre dates for
-                    this course. Either there is no compre exam, or they haven't
-                    decided it yet. We recommend checking with your professor.
-                  </TooltipContent>
-                </Tooltip>
-              )}
-            </span>
-          </div>
+          {results.map(({ course, clashing }) => (
+            <CourseRow
+              key={course.id}
+              course={course}
+              clashing={clashing}
+              extra={<ExamLines course={course} />}
+              onOpen={panelForward(() => openCourse(course.id))}
+            />
+          ))}
         </div>
-      ))}
-      {courseSearchResults.length === 0 && (
-        <div className="flex flex-col justify-center pt-4 items-center bg-secondary h-full rounded-xl">
-          <Bird className="text-muted-foreground w-36 h-36 mb-4" />
-          <span className="text-muted-foreground text-2xl">No results</span>
+      ) : (
+        <div className="flex animate-[cf-fade-in_var(--d-2)_var(--e-out)] flex-col items-center gap-3 px-4 pt-12 text-center">
+          <Bird
+            size={112}
+            strokeWidth={1.25}
+            aria-hidden="true"
+            className="animate-[cf-hop_400ms_var(--e-out)_1] text-ink-faint"
+          />
+          <span className="text-[15px] font-medium text-ink-muted">
+            No results
+          </span>
         </div>
       )}
     </div>

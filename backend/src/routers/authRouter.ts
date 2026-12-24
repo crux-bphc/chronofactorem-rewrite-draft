@@ -2,8 +2,11 @@ import type { Request, Response } from "express";
 import * as express from "express";
 import {
   authCallback,
+  authMethods,
   checkAuthStatus,
   getDegrees,
+  isLoginAsEnabled,
+  loginAs,
   logout,
   manageAuthRedirect,
 } from "../controllers/user/auth.js";
@@ -32,5 +35,11 @@ authRouter.get("/logout", logout);
 authRouter.post("/submit", getDegrees);
 
 authRouter.get("/check", checkAuthStatus);
+
+authRouter.get("/methods", authMethods);
+
+if (isLoginAsEnabled()) {
+  authRouter.get("/as", loginAs);
+}
 
 export default authRouter;

@@ -1,130 +1,88 @@
-import { Route } from "@tanstack/react-router";
-import { toPng } from "html-to-image";
-import { useCallback, useRef, useState } from "react";
+import { createLazyRoute } from "@tanstack/react-router";
+import { useMemo } from "react";
 import ReportIssue from "@/components/ReportIssue";
-import ReportIssueToastAction from "@/components/ReportIssueToastAction";
 import TimetableHeader from "@/components/TimetableHeader";
-import {
-  TimetablePageError,
-  TimetablePageShell,
-  timetablePageLoader,
-} from "@/components/TimetablePageShell";
-import {
-  TimetableActionType,
-  TimetableProvider,
-  useTimetableState,
-} from "@/context";
-import authenticatedRoute from "../AuthenticatedRoute";
-import CenteredSpinner from "../components/CenteredSpinner";
-import NotFound from "../components/NotFound";
+import { TimetablePageShell } from "@/components/TimetablePageShell";
+import { ExportButton } from "@/components/timetable/HeaderActions";
+import { TimetableDock } from "@/components/timetable/TimetableDock";
+import { TimetablePageSkeleton } from "@/components/timetable/TimetablePageSkeleton";
+import { TimetableSurface } from "@/components/timetable/TimetableSurface";
+import { TimetableProvider, useTimetableState } from "@/context";
+import { useSurfaceNav } from "@/lib/useSurfaceNav";
+import { useTimetableExport } from "@/lib/useTimetableExport";
+import { buildTimetableGrid } from "@/utils/timetableGrid";
 import { SideMenu } from "../components/SideMenu";
-import { TimetableGrid } from "../components/TimetableGrid";
-import { toast } from "../components/ui/use-toast";
-
-const viewTimetableRoute = new Route({
-  getParentRoute: () => authenticatedRoute,
-  path: "view/$timetableId",
-  loader: timetablePageLoader,
-  pendingComponent: CenteredSpinner,
-  component: () => (
-    <TimetableProvider>
-      <ViewTimetable />
-    </TimetableProvider>
-  ),
-  notFoundComponent: NotFound,
-  errorComponent: TimetablePageError,
-});
 
 function ViewTimetable() {
   const {
-    state: { isVertical, user, courses, timetable, screenIsLarge },
-    dispatch,
+    state: {
+      isVertical,
+      courses,
+      timetable,
+      screenIsLarge,
+      timetableDetailsSections,
+    },
   } = useTimetableState();
+  const { dayCount } = useMemo(
+    () => buildTimetableGrid(timetableDetailsSections),
+    [timetableDetailsSections],
+  );
+  const { view, day, showDay } = useSurfaceNav(dayCount);
 
-  const screenshotContentRef = useRef<HTMLDivElement>(null);
-  const [isScreenshotMode, setIsScreenshotMode] = useState(false);
+  const { status, exportPng, exportElement } = useTimetableExport();
 
-  const generateScreenshot = useCallback(() => {
-    const screenShotContent = screenshotContentRef.current;
-    setIsScreenshotMode(true);
-    const isLarge = screenIsLarge;
-    dispatch({
-      type: TimetableActionType.UpdateScreenIsLarge,
-      screenIsLarge: true,
-    });
-
-    if (screenShotContent === null) {
-      return;
-    }
-
-    // use some standard values where it is going to render properly
-    screenShotContent.style.height = isVertical ? "640px" : "512px";
-    screenShotContent.style.width = "1920px";
-
-    toPng(screenShotContent, {
-      cacheBust: true,
-    })
-      .then((dataUrl) => {
-        const link = document.createElement("a");
-        link.download = "timetable.png";
-        link.href = dataUrl;
-        link.click();
-
-        // later remove those values let the browser figure it out the proper values
-        screenShotContent.style.height = "";
-        screenShotContent.style.width = "";
-
-        setIsScreenshotMode(false);
-        dispatch({
-          type: TimetableActionType.UpdateScreenIsLarge,
-          screenIsLarge: isLarge,
-        });
-      })
-      .catch((err: Error) => {
-        setIsScreenshotMode(false);
-        dispatch({
-          type: TimetableActionType.UpdateScreenIsLarge,
-          screenIsLarge: isLarge,
-        });
-
-        console.error("something went wrong with image generation", err);
-        toast({
-          title: "Error",
-          description: err.message,
-          variant: "destructive",
-          action: <ReportIssueToastAction />,
-        });
-      });
-  }, [screenIsLarge, dispatch, isVertical]);
-
-  if (timetable === undefined || courses === undefined || user === undefined) {
+  if (timetable === undefined || courses === undefined) {
     return <ReportIssue error={"Error fetching queries"} />;
   }
 
-  const SideBar = (
-    <SideMenu isOnEditPage={false} isScreenshotMode={isScreenshotMode} />
-  );
+  const SideBar = <SideMenu isOnEditPage={false} isScreenshotMode={false} />;
 
   return (
-    <TimetablePageShell
-      header={
-        <TimetableHeader
-          isOnEditPage={false}
-          generateScreenshot={generateScreenshot}
+    <>
+      <TimetablePageShell
+        header={
+          <TimetableHeader
+            page="view"
+            exportStatus={status}
+            onExport={exportPng}
+          />
+        }
+        panel={SideBar}
+        dock={
+          <TimetableDock
+            dayCount={dayCount}
+            actions={
+              <div className="flex min-w-0 flex-[.6] *:flex-1">
+                <ExportButton
+                  status={status}
+                  onExport={exportPng}
+                  layout="phone"
+                />
+              </div>
+            }
+          />
+        }
+      >
+        <TimetableSurface
+          sections={timetableDetailsSections}
+          layout={screenIsLarge ? "desktop" : "phone"}
+          view={view}
+          day={day}
+          orientation={isVertical ? "columns" : "rows"}
+          mode="view"
+          showNow
+          onShowDay={showDay}
         />
-      }
-      sidebar={SideBar}
-      contentRef={screenshotContentRef}
-      // the bg-background here is necessary so the generated image has the background in it
-      contentClassName="bg-background"
-      popoverTriggerClassName="top-[-1rem]"
-    >
-      <TimetableGrid
-        isVertical={screenIsLarge ? isVertical : true}
-        isOnEditPage={false}
-      />
-    </TimetablePageShell>
+      </TimetablePageShell>
+      {exportElement}
+    </>
   );
 }
 
-export default viewTimetableRoute;
+export const Route = createLazyRoute("/view/$timetableId")({
+  component: () => (
+    <TimetableProvider fallback={<TimetablePageSkeleton page="view" />}>
+      <ViewTimetable />
+    </TimetableProvider>
+  ),
+});
